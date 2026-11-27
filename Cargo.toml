@@ -1,0 +1,32 @@
+[package]
+name = "onix-transfer"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Deterministic iPhone to GrapheneOS / Mobile NixOS device transfer companion for OnixOS"
+repository = "https://github.com/OnixResearch/onix-device-transfer"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23.1"
+blake3 = "1.8"
+cap-std = "4.0.2"
+chrono = { version = "0.4.45", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+crabapple = "0.4.8"
+futures = "0.3"
+hex = "0.4"
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "afc", "mobilebackup2", "installation_proxy"] }
+imessage-database = "5.0.1"
+plist = "1.10.3"
+rusqlite = { version = "0.41.1", features = ["bundled", "blob"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+
+[dev-dependencies]
+sha1 = "0.11"

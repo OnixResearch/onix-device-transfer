@@ -1,0 +1,16 @@
+Onix Device Transfer Licensing
+==============================
+
+- Rust CLI and library (`src/**`, `tests/integration.rs`):
+  Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`).
+  This permits linking with upstream `GPL-3.0-or-later` iOS parsing crates
+  (`crabapple`, `imessage-database`) alongside `MIT` transport crates (`idevice`).
+
+- Nickel contracts, schemas, service modules, examples, and Nix flake glue
+  (`lib/**`, `modules/**`, `examples/**`, `flake.nix`):
+  Licensed under the Apache License, Version 2.0 (`Apache-2.0`), matching the
+  OnixOS Nickel/Nix contract boundary.
+
+Full SPDX license texts:
+- https://www.gnu.org/licenses/gpl-3.0.txt
+- https://www.apache.org/licenses/LICENSE-2.0.txt
