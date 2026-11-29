@@ -145,103 +145,105 @@ pub fn extract_ios_backup_to_bundle(
         encrypted_backup: backup.is_encrypted(),
     };
 
-    let mut entries = backup
-        .entries()
-        .context("failed to list entries from iOS backup Manifest.db")?;
-    // Deterministic order across all platforms and SQLite row orders.
-    entries.sort_by(|a, b| {
-        (&a.domain, &a.relative_path, &a.file_id).cmp(&(&b.domain, &b.relative_path, &b.file_id))
-    });
+    let mut warnings = Vec::new();
+    let manifest_rows = query_target_manifest_rows(&backup)
+        .context("failed to query target domains from iOS backup Manifest.db")?;
 
-    // Quick lookup map for attachment decryption by normalized relative path.
-    let mut entry_index: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for (idx, e) in entries.iter().enumerate() {
-        if e.flags == 1 {
-            entry_index.insert((e.domain.clone(), e.relative_path.clone()), idx);
-        }
+    // Lookup map from `(domain, relativePath)` -> `fileID` for databases and SMS attachments.
+    let mut file_id_index: BTreeMap<(String, String), String> = BTreeMap::new();
+    for row in &manifest_rows {
+        file_id_index.insert(
+            (row.domain.clone(), row.relative_path.clone()),
+            row.file_id.clone(),
+        );
     }
 
     let mut writer = BundleWriter::create(out_bundle_dir)?;
     let mut counts = TransferCounts::default();
-    let mut warnings = Vec::new();
 
-    // 1. Media (DCIM photos & videos)
+    // 1. Media (DCIM photos & videos) — streamed with constant memory.
     if policy.categories.media.mode == CategoryMode::Lossless {
-        for entry in &entries {
-            if entry.flags != 1 {
-                continue;
-            }
-            if (entry.domain == "CameraRollDomain" || entry.domain == "MediaDomain")
-                && entry.relative_path.starts_with("Media/DCIM/")
+        for row in &manifest_rows {
+            if (row.domain == "CameraRollDomain" || row.domain == "MediaDomain")
+                && row.relative_path.starts_with("Media/DCIM/")
             {
-                let rel_after = entry
+                let rel_after = row
                     .relative_path
                     .trim_start_matches("Media/")
                     .trim_start_matches('/');
                 let Ok(safe_rel) = sanitize_relative_path(rel_after) else {
                     warnings.push(format!(
                         "skipped unsafe media path: {}/{}",
-                        entry.domain, entry.relative_path
+                        row.domain, row.relative_path
                     ));
                     continue;
                 };
-                match read_backup_entry(&backup, entry) {
-                    Ok(bytes) => {
-                        let mtime = (entry.metadata.last_modified > 0)
-                            .then_some(entry.metadata.last_modified as i64);
-                        writer.write_file(
-                            FileCategory::Media,
-                            &format!("media/{safe_rel}"),
-                            &safe_rel,
-                            Some(entry.domain.clone()),
-                            &bytes,
-                            mtime,
-                        )?;
-                        counts.media_files += 1;
-                    }
+                match backup.get_file(&row.file_id) {
+                    Ok(entry) => match open_backup_entry_reader(&backup, &entry) {
+                        Ok(mut reader) => {
+                            let mtime = (entry.metadata.last_modified > 0)
+                                .then_some(entry.metadata.last_modified as i64);
+                            writer.write_reader(
+                                FileCategory::Media,
+                                &format!("media/{safe_rel}"),
+                                &safe_rel,
+                                Some(row.domain.clone()),
+                                &mut reader,
+                                mtime,
+                            )?;
+                            counts.media_files += 1;
+                        }
+                        Err(err) => warnings.push(format!(
+                            "failed to stream media {}/{}: {err}",
+                            row.domain, row.relative_path
+                        )),
+                    },
                     Err(err) => warnings.push(format!(
-                        "failed to extract media {}/{}: {err}",
-                        entry.domain, entry.relative_path
+                        "failed to load metadata for media {}/{}: {err}",
+                        row.domain, row.relative_path
                     )),
                 }
             }
         }
     }
 
-    // 2. Voice Memos
+    // 2. Voice Memos — streamed with constant memory.
     if policy.categories.voice_memos.mode == CategoryMode::Lossless {
-        for entry in &entries {
-            if entry.flags != 1 {
-                continue;
-            }
-            if entry.domain == "MediaDomain"
-                && entry.relative_path.starts_with("Media/Recordings/")
-                && is_audio_file(&entry.relative_path)
+        for row in &manifest_rows {
+            if row.domain == "MediaDomain"
+                && row.relative_path.starts_with("Media/Recordings/")
+                && is_audio_file(&row.relative_path)
             {
-                let rel_after = entry
+                let rel_after = row
                     .relative_path
                     .trim_start_matches("Media/Recordings/")
                     .trim_start_matches('/');
                 let Ok(safe_rel) = sanitize_relative_path(rel_after) else {
                     continue;
                 };
-                match read_backup_entry(&backup, entry) {
-                    Ok(bytes) => {
-                        let mtime = (entry.metadata.last_modified > 0)
-                            .then_some(entry.metadata.last_modified as i64);
-                        writer.write_file(
-                            FileCategory::VoiceMemos,
-                            &format!("voice_memos/{safe_rel}"),
-                            &safe_rel,
-                            Some(entry.domain.clone()),
-                            &bytes,
-                            mtime,
-                        )?;
-                        counts.voice_memo_files += 1;
-                    }
+                match backup.get_file(&row.file_id) {
+                    Ok(entry) => match open_backup_entry_reader(&backup, &entry) {
+                        Ok(mut reader) => {
+                            let mtime = (entry.metadata.last_modified > 0)
+                                .then_some(entry.metadata.last_modified as i64);
+                            writer.write_reader(
+                                FileCategory::VoiceMemos,
+                                &format!("voice_memos/{safe_rel}"),
+                                &safe_rel,
+                                Some(row.domain.clone()),
+                                &mut reader,
+                                mtime,
+                            )?;
+                            counts.voice_memo_files += 1;
+                        }
+                        Err(err) => warnings.push(format!(
+                            "failed to stream voice memo {}: {err}",
+                            row.relative_path
+                        )),
+                    },
                     Err(err) => warnings.push(format!(
-                        "failed to extract voice memo {}: {err}",
-                        entry.relative_path
+                        "failed to load metadata for voice memo {}: {err}",
+                        row.relative_path
                     )),
                 }
             }
@@ -250,11 +252,14 @@ pub fn extract_ios_backup_to_bundle(
 
     // 3. Contacts (AddressBook.sqlitedb -> vCard 4.0 + canonical JSON)
     if policy.categories.contacts.mode == CategoryMode::Lossless {
-        if let Some(&idx) = entry_index.get(&(
+        if let Some(file_id) = file_id_index.get(&(
             "HomeDomain".to_string(),
             "Library/AddressBook/AddressBook.sqlitedb".to_string(),
         )) {
-            let db_bytes = read_backup_entry(&backup, &entries[idx])
+            let entry = backup
+                .get_file(file_id)
+                .context("failed to load AddressBook.sqlitedb metadata")?;
+            let db_bytes = read_backup_entry(&backup, &entry)
                 .context("failed to read AddressBook.sqlitedb")?;
             let contacts = parse_ios_contacts(&db_bytes)?;
             counts.contacts = contacts.len();
@@ -284,11 +289,14 @@ pub fn extract_ios_backup_to_bundle(
 
     // 4. Calendars (Calendar.sqlitedb -> RFC 5545 iCalendar 2.0)
     if policy.categories.calendars.mode == CategoryMode::Lossless {
-        if let Some(&idx) = entry_index.get(&(
+        if let Some(file_id) = file_id_index.get(&(
             "HomeDomain".to_string(),
             "Library/Calendar/Calendar.sqlitedb".to_string(),
         )) {
-            let db_bytes = read_backup_entry(&backup, &entries[idx])
+            let entry = backup
+                .get_file(file_id)
+                .context("failed to load Calendar.sqlitedb metadata")?;
+            let db_bytes = read_backup_entry(&backup, &entry)
                 .context("failed to read Calendar.sqlitedb")?;
             let events = parse_ios_calendars(&db_bytes)?;
             counts.calendar_events = events.len();
@@ -308,17 +316,19 @@ pub fn extract_ios_backup_to_bundle(
 
     // 5. Messages (sms.db via `imessage-database` -> `sms-ie` NDJSON + attachments)
     if policy.categories.messages.mode == CategoryMode::Lossless {
-        if let Some(&idx) = entry_index.get(&(
+        if let Some(file_id) = file_id_index.get(&(
             "HomeDomain".to_string(),
             "Library/SMS/sms.db".to_string(),
         )) {
-            let db_bytes = read_backup_entry(&backup, &entries[idx])
+            let entry = backup
+                .get_file(file_id)
+                .context("failed to load Library/SMS/sms.db metadata")?;
+            let db_bytes = read_backup_entry(&backup, &entry)
                 .context("failed to read Library/SMS/sms.db")?;
             let msg_stats = extract_messages_to_sms_ie(
                 &db_bytes,
                 &backup,
-                &entries,
-                &entry_index,
+                &file_id_index,
                 policy.categories.messages.include_attachments,
                 policy.categories.messages.tapback_mode,
                 &mut writer,
@@ -336,11 +346,14 @@ pub fn extract_ios_backup_to_bundle(
 
     // 6. Call History (CallHistory.storedata -> `sms-ie` calls.json)
     if policy.categories.calls.mode == CategoryMode::Lossless {
-        if let Some(&idx) = entry_index.get(&(
+        if let Some(file_id) = file_id_index.get(&(
             "HomeDomain".to_string(),
             "Library/CallHistoryDB/CallHistory.storedata".to_string(),
         )) {
-            let db_bytes = read_backup_entry(&backup, &entries[idx])
+            let entry = backup
+                .get_file(file_id)
+                .context("failed to load CallHistory.storedata metadata")?;
+            let db_bytes = read_backup_entry(&backup, &entry)
                 .context("failed to read CallHistory.storedata")?;
             let calls = parse_ios_call_history(&db_bytes)?;
             counts.call_records = calls.len();
@@ -369,6 +382,53 @@ pub fn extract_ios_backup_to_bundle(
     }
 
     writer.finalize(source_summary, counts, warnings, policy.non_claims.clone())
+}
+
+struct ManifestRowKey {
+    file_id: String,
+    domain: String,
+    relative_path: String,
+}
+
+fn query_target_manifest_rows(backup: &Backup) -> Result<Vec<ManifestRowKey>> {
+    let conn = backup
+        .manifest_db
+        .db()
+        .map_err(|e| anyhow::anyhow!("Manifest.db handle closed: {e}"))?;
+    let mut stmt = conn.prepare(
+        "SELECT fileID, domain, relativePath FROM Files \
+         WHERE flags = 1 AND domain IN ('CameraRollDomain', 'MediaDomain', 'HomeDomain') \
+         ORDER BY domain, relativePath, fileID",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(ManifestRowKey {
+            file_id: row.get(0)?,
+            domain: row.get(1)?,
+            relative_path: row.get(2)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+fn open_backup_entry_reader(
+    backup: &Backup,
+    entry: &crabapple::backup::models::file::BackupFileEntry,
+) -> Result<Box<dyn std::io::Read>> {
+    if backup.is_encrypted() && entry.metadata.encryption_key.is_some() {
+        let reader = backup
+            .decrypt_entry_stream(entry)
+            .map_err(|e| anyhow::anyhow!("crabapple decrypt_entry_stream failed: {e}"))?;
+        Ok(Box::new(reader))
+    } else {
+        let src = backup.backup_path.join(entry.source());
+        let file = std::fs::File::open(&src)
+            .with_context(|| format!("failed to open unencrypted backup blob {}", src.display()))?;
+        Ok(Box::new(std::io::BufReader::new(file)))
+    }
 }
 
 fn read_backup_entry(
@@ -724,8 +784,7 @@ struct MessageExtractStats {
 fn extract_messages_to_sms_ie(
     db_bytes: &[u8],
     backup: &Backup,
-    entries: &[crabapple::backup::models::file::BackupFileEntry],
-    entry_index: &BTreeMap<(String, String), usize>,
+    file_id_index: &BTreeMap<(String, String), String>,
     include_attachments: bool,
     tapback_mode: TapbackMode,
     writer: &mut BundleWriter,
@@ -821,11 +880,16 @@ fn extract_messages_to_sms_ie(
                     };
                     if let Some(raw_path) = att.path().and_then(|p| p.to_str()) {
                         let backup_rel = normalize_sms_attachment_rel(raw_path);
-                        if let Some(&eidx) = entry_index
+                        let matched = file_id_index
                             .get(&("MediaDomain".to_string(), backup_rel.clone()))
-                            .or_else(|| entry_index.get(&("HomeDomain".to_string(), backup_rel.clone())))
-                        {
-                            match read_backup_entry(backup, &entries[eidx]) {
+                            .map(|fid| ("MediaDomain", fid))
+                            .or_else(|| {
+                                file_id_index
+                                    .get(&("HomeDomain".to_string(), backup_rel.clone()))
+                                    .map(|fid| ("HomeDomain", fid))
+                            });
+                        if let Some((att_domain, fid)) = matched {
+                            match backup.get_file(fid).map_err(|e| anyhow::anyhow!("{e}")).and_then(|entry| read_backup_entry(backup, &entry)) {
                                 Ok(bytes) => {
                                     let (b3, _) = hash_bytes(&bytes);
                                     let fname = att
@@ -854,7 +918,7 @@ fn extract_messages_to_sms_ie(
                                             FileCategory::MessageAttachments,
                                             &bundle_att_path,
                                             &format!("attachments/{}_{}", &b3[..16], safe_fname),
-                                            Some(entries[eidx].domain.clone()),
+                                            Some(att_domain.to_string()),
                                             &bytes,
                                             None,
                                         )?;

@@ -209,6 +209,28 @@ impl BundleWriter {
         bytes: &[u8],
         mtime_unix: Option<i64>,
     ) -> Result<BundleFileRecord> {
+        let mut cursor = std::io::Cursor::new(bytes);
+        self.write_reader(
+            category,
+            bundle_path,
+            logical_path,
+            source_domain,
+            &mut cursor,
+            mtime_unix,
+        )
+    }
+
+    /// Stream arbitrary-sized payloads (e.g. multi-GB 4K videos) into the bundle with
+    /// constant memory while computing BLAKE3 and SHA-256 in a single pass.
+    pub fn write_reader<R: std::io::Read>(
+        &mut self,
+        category: FileCategory,
+        bundle_path: &str,
+        logical_path: &str,
+        source_domain: Option<String>,
+        reader: &mut R,
+        mtime_unix: Option<i64>,
+    ) -> Result<BundleFileRecord> {
         let safe_bundle_path = sanitize_relative_path(bundle_path)?;
         let safe_logical_path = sanitize_relative_path(logical_path)?;
 
@@ -224,17 +246,36 @@ impl BundleWriter {
             .cap_dir
             .create(&safe_bundle_path)
             .with_context(|| format!("failed to create bundle file {safe_bundle_path}"))?;
-        file.write_all(bytes)
-            .with_context(|| format!("failed to write bundle file {safe_bundle_path}"))?;
+
+        let mut b3_hasher = blake3::Hasher::new();
+        let mut sha_hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total_bytes = 0u64;
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .with_context(|| format!("failed reading stream for {safe_bundle_path}"))?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[..n];
+            file.write_all(chunk)
+                .with_context(|| format!("failed to write bundle file {safe_bundle_path}"))?;
+            b3_hasher.update(chunk);
+            sha_hasher.update(chunk);
+            total_bytes += n as u64;
+        }
         file.sync_all().ok();
 
-        let (blake3, sha256) = hash_bytes(bytes);
+        let blake3 = b3_hasher.finalize().to_hex().to_string();
+        let sha256 = hex::encode(sha_hasher.finalize());
         let record = BundleFileRecord {
             category,
             bundle_path: safe_bundle_path.clone(),
             logical_path: safe_logical_path,
             source_domain,
-            size_bytes: bytes.len() as u64,
+            size_bytes: total_bytes,
             blake3,
             sha256,
             mtime_unix,
@@ -312,17 +353,31 @@ pub fn load_and_verify_bundle(bundle_dir: &Path) -> Result<BundleManifest> {
         if meta.file_type().is_symlink() {
             bail!("bundle contains forbidden symlink: {safe_path}");
         }
-        let bytes = cap_dir
-            .read(&safe_path)
-            .with_context(|| format!("failed to read bundle file {safe_path}"))?;
-        if bytes.len() as u64 != entry.size_bytes {
+        let mut file = cap_dir
+            .open(&safe_path)
+            .with_context(|| format!("failed to open bundle file {safe_path}"))?;
+        let mut b3_hasher = blake3::Hasher::new();
+        let mut sha_hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut actual_size = 0u64;
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf)
+                .with_context(|| format!("failed to read bundle file {safe_path}"))?;
+            if n == 0 {
+                break;
+            }
+            b3_hasher.update(&buf[..n]);
+            sha_hasher.update(&buf[..n]);
+            actual_size += n as u64;
+        }
+        if actual_size != entry.size_bytes {
             bail!(
-                "size mismatch for {safe_path}: manifest={} actual={}",
+                "size mismatch for {safe_path}: manifest={} actual={actual_size}",
                 entry.size_bytes,
-                bytes.len()
             );
         }
-        let (b3, sha) = hash_bytes(&bytes);
+        let b3 = b3_hasher.finalize().to_hex().to_string();
+        let sha = hex::encode(sha_hasher.finalize());
         if b3 != entry.blake3 || sha != entry.sha256 {
             bail!("digest mismatch for bundle file {safe_path}");
         }
