@@ -649,14 +649,88 @@ fn render_vcards(contacts: &[CanonicalContact]) -> String {
     out
 }
 
+fn sqlite_table_columns(conn: &Connection, table: &str) -> BTreeSet<String> {
+    let mut cols = BTreeSet::new();
+    let sql = format!("PRAGMA table_info({table})");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col.to_ascii_lowercase());
+            }
+        }
+    }
+    cols
+}
+
 fn parse_ios_calendars(db_bytes: &[u8]) -> Result<Vec<CanonicalCalendarEvent>> {
     let (_tmp, conn) = open_temp_sqlite(db_bytes)?;
-    let mut stmt = conn.prepare(
-        "SELECT ci.UUID, COALESCE(c.title, 'Default'), COALESCE(ci.summary, ''), COALESCE(ci.description, ''), \
-         COALESCE(ci.location, ''), COALESCE(ci.start_date, 0), COALESCE(ci.end_date, 0), COALESCE(ci.all_day, 0) \
-         FROM CalendarItem ci LEFT JOIN Calendar c ON ci.calendar_id = c.ROWID \
-         ORDER BY ci.start_date, ci.UUID",
-    )?;
+    let ci_cols = sqlite_table_columns(&conn, "CalendarItem");
+    if ci_cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cal_cols = sqlite_table_columns(&conn, "Calendar");
+    let loc_cols = sqlite_table_columns(&conn, "Location");
+
+    let uuid_expr = if ci_cols.contains("uuid") {
+        "ci.UUID"
+    } else if ci_cols.contains("external_id") {
+        "ci.external_id"
+    } else {
+        "NULL"
+    };
+    let cal_join = if ci_cols.contains("calendar_id") && cal_cols.contains("title") {
+        "LEFT JOIN Calendar c ON ci.calendar_id = c.ROWID"
+    } else {
+        ""
+    };
+    let cal_title_expr = if !cal_join.is_empty() {
+        "COALESCE(c.title, 'Default')"
+    } else {
+        "'Default'"
+    };
+    let summary_expr = if ci_cols.contains("summary") {
+        "COALESCE(ci.summary, '')"
+    } else {
+        "''"
+    };
+    let desc_expr = if ci_cols.contains("description") {
+        "COALESCE(ci.description, '')"
+    } else {
+        "''"
+    };
+    let (loc_join, loc_expr) = if ci_cols.contains("location") {
+        ("", "COALESCE(ci.location, '')")
+    } else if ci_cols.contains("location_id") && loc_cols.contains("title") {
+        (
+            "LEFT JOIN Location loc ON ci.location_id = loc.ROWID",
+            "COALESCE(loc.title, '')",
+        )
+    } else {
+        ("", "''")
+    };
+    let start_expr = if ci_cols.contains("start_date") {
+        "COALESCE(ci.start_date, 0)"
+    } else {
+        "0"
+    };
+    let end_expr = if ci_cols.contains("end_date") {
+        "COALESCE(ci.end_date, 0)"
+    } else {
+        "0"
+    };
+    let all_day_expr = if ci_cols.contains("all_day") {
+        "COALESCE(ci.all_day, 0)"
+    } else {
+        "0"
+    };
+
+    let sql = format!(
+        "SELECT {uuid_expr}, {cal_title_expr}, {summary_expr}, {desc_expr}, \
+         {loc_expr}, {start_expr}, {end_expr}, {all_day_expr} \
+         FROM CalendarItem ci {cal_join} {loc_join} \
+         ORDER BY {start_expr}, {uuid_expr}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
 
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -1065,11 +1139,45 @@ fn tapback_label(code: i32, emoji: Option<&str>) -> String {
 
 fn parse_ios_call_history(db_bytes: &[u8]) -> Result<Vec<SmsIeCallRecord>> {
     let (_tmp, conn) = open_temp_sqlite(db_bytes)?;
-    let mut stmt = conn.prepare(
-        "SELECT COALESCE(ZUNIQUE_ID, ''), COALESCE(ZADDRESS, ''), COALESCE(ZDATE, 0), \
-         COALESCE(ZDURATION, 0), COALESCE(ZORIGINATED, 0), COALESCE(ZANSWERED, 0) \
-         FROM ZCALLRECORD ORDER BY ZDATE, ZUNIQUE_ID",
-    )?;
+    let cols = sqlite_table_columns(&conn, "ZCALLRECORD");
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let uid_expr = if cols.contains("zunique_id") {
+        "COALESCE(ZUNIQUE_ID, '')"
+    } else {
+        "''"
+    };
+    let addr_expr = if cols.contains("zaddress") {
+        "CAST(COALESCE(ZADDRESS, '') AS TEXT)"
+    } else {
+        "''"
+    };
+    let date_expr = if cols.contains("zdate") {
+        "COALESCE(ZDATE, 0)"
+    } else {
+        "0"
+    };
+    let dur_expr = if cols.contains("zduration") {
+        "COALESCE(ZDURATION, 0)"
+    } else {
+        "0"
+    };
+    let orig_expr = if cols.contains("zoriginated") {
+        "COALESCE(ZORIGINATED, 0)"
+    } else {
+        "0"
+    };
+    let ans_expr = if cols.contains("zanswered") {
+        "COALESCE(ZANSWERED, 0)"
+    } else {
+        "0"
+    };
+    let sql = format!(
+        "SELECT {uid_expr}, {addr_expr}, {date_expr}, {dur_expr}, {orig_expr}, {ans_expr} \
+         FROM ZCALLRECORD ORDER BY {date_expr}, {uid_expr}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
 
     let rows = stmt.query_map([], |row| {
         Ok((
