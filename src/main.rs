@@ -24,8 +24,12 @@ enum Commands {
     Plan(cmd::plan::Args),
     /// Idempotently push a verified bundle to the target and seal a redacted operation ledger receipt
     Apply(cmd::apply::Args),
-    /// Read-only on-device SHA-256 verification against a bundle manifest
+    /// Read-only on-device SHA-256 verification against a bundle or standalone manifest.json
     Verify(cmd::verify::Args),
+    /// Launch native Android/GrapheneOS import prompts (Contacts .vcf, Calendars .ics, SMS-IE, Obtainium) via MediaStore URI
+    ImportAssist(cmd::import_assist::Args),
+    /// Zero-write deterministic streaming archive upload (`tar --sort=name | rclone rcat`) with SHA256SUMS
+    Archive(cmd::archive::Args),
 }
 
 #[tokio::main]
@@ -42,5 +46,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Plan(args) => cmd::plan::run(args),
         Commands::Apply(args) => cmd::apply::run(args),
         Commands::Verify(args) => cmd::verify::run(args),
+        Commands::ImportAssist(args) => cmd::import_assist::run(args),
+        Commands::Archive(args) => cmd::archive::run(args),
     }
 }

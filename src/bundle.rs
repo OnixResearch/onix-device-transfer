@@ -328,6 +328,30 @@ impl BundleWriter {
     }
 }
 
+/// Load and validate only a standalone `manifest.json` file (verifying schema and
+/// canonical `bundle_digest` without requiring the local bundle directory on disk).
+pub fn load_manifest_only(manifest_path: &Path) -> Result<BundleManifest> {
+    let raw = fs::read(manifest_path)
+        .with_context(|| format!("failed to read manifest file {}", manifest_path.display()))?;
+    let manifest: BundleManifest = serde_json::from_slice(&raw)
+        .with_context(|| format!("failed to parse manifest JSON {}", manifest_path.display()))?;
+    if manifest.schema != BUNDLE_SCHEMA_V1 {
+        bail!(
+            "unsupported bundle schema `{}` (expected `{BUNDLE_SCHEMA_V1}`)",
+            manifest.schema
+        );
+    }
+    let expected_digest =
+        compute_bundle_digest(&manifest.source, &manifest.counts, &manifest.files);
+    if expected_digest != manifest.bundle_digest {
+        bail!(
+            "bundle_digest mismatch: manifest={} computed={expected_digest}",
+            manifest.bundle_digest
+        );
+    }
+    Ok(manifest)
+}
+
 /// Load and validate `manifest.json` and file sizes/existence without re-hashing every byte.
 /// Useful for large (100+ GiB) bundles that were just extracted and will be SHA-256 verified on target.
 pub fn load_bundle_manifest_fast(bundle_dir: &Path) -> Result<BundleManifest> {

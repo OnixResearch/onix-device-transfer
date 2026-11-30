@@ -704,7 +704,7 @@ esac
             > 0
     );
 
-    // 4. CLI verify passes read-only check.
+    // 4. CLI verify passes read-only check (both --bundle and standalone --manifest!).
     let out_verify = Command::new(bin)
         .env("PATH", &test_path)
         .args([
@@ -719,6 +719,52 @@ esac
         out_verify.status.success(),
         "verify failed: {}",
         String::from_utf8_lossy(&out_verify.stderr)
+    );
+
+    let standalone_manifest = tmp.path().join("standalone-manifest.json");
+    fs::copy(bundle_dir.join("manifest.json"), &standalone_manifest).unwrap();
+    let out_verify_manifest = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "verify",
+            "--manifest",
+            standalone_manifest.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_verify_manifest.status.success(),
+        "verify --manifest failed: {}",
+        String::from_utf8_lossy(&out_verify_manifest.stderr)
+    );
+
+    // 4b. Archive dry-run succeeds cleanly against the bundle.
+    let out_archive = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "archive",
+            "--bundle",
+            bundle_dir.to_str().unwrap(),
+            "--remote",
+            "gdrive-vault:archives/test-run",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_archive.status.success(),
+        "archive --dry-run failed: {}",
+        String::from_utf8_lossy(&out_archive.stderr)
+    );
+
+    // 4c. MediaStore ID parser unit check for import-assist.
+    assert_eq!(
+        onix_transfer::cmd::import_assist::parse_mediastore_id(
+            "Row: 0 _id=1823, _data=/storage/emulated/0/Download/onix-transfer/contacts/contacts.vcf"
+        ),
+        Some(1823)
     );
 
     // 5. Inspect ledger files: must exist, have terminal.json, and contain ZERO PII!

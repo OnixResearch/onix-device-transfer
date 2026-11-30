@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::bundle::{FileCategory, load_and_verify_bundle, load_bundle_manifest_fast};
+use crate::bundle::{
+    FileCategory, load_and_verify_bundle, load_bundle_manifest_fast, load_manifest_only,
+};
 use crate::policy::{TargetKind, load_policy};
 use crate::target::{
     grapheneos_adb, load_observations_fixture, mobile_nixos, verify_against_observations,
@@ -11,8 +13,12 @@ use std::path::PathBuf;
 #[derive(ClapArgs, Debug)]
 pub struct Args {
     /// Path to an existing `onix-transfer-bundle-v1` directory
-    #[arg(long)]
-    pub bundle: PathBuf,
+    #[arg(long, conflicts_with = "manifest")]
+    pub bundle: Option<PathBuf>,
+
+    /// Path to a standalone `manifest.json` (verify target without needing the local bundle directory)
+    #[arg(long, conflicts_with = "bundle")]
+    pub manifest: Option<PathBuf>,
 
     /// Transfer policy file (.ncl or .json)
     #[arg(long)]
@@ -52,10 +58,16 @@ pub fn run(args: Args) -> Result<()> {
         policy.target.ssh_host = Some(h);
     }
 
-    let mut manifest = if args.skip_bundle_rehash {
-        load_bundle_manifest_fast(&args.bundle)?
-    } else {
-        load_and_verify_bundle(&args.bundle)?
+    let mut manifest = match (&args.bundle, &args.manifest) {
+        (Some(bundle_dir), None) => {
+            if args.skip_bundle_rehash {
+                load_bundle_manifest_fast(bundle_dir)?
+            } else {
+                load_and_verify_bundle(bundle_dir)?
+            }
+        }
+        (None, Some(manifest_path)) => load_manifest_only(manifest_path)?,
+        _ => bail!("pass exactly one of --bundle <dir> or --manifest <manifest.json>"),
     };
     if args.skip_message_attachments {
         manifest

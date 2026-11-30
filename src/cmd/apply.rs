@@ -44,6 +44,10 @@ pub struct Args {
     #[arg(long)]
     pub skip_message_attachments: bool,
 
+    /// On GrapheneOS targets, launch the native Contacts .vcf import prompt on-device after verification passes
+    #[arg(long)]
+    pub trigger_import: bool,
+
     /// Compute plan and simulate apply without mutating the target or writing ledger records
     #[arg(long)]
     pub dry_run: bool,
@@ -240,6 +244,31 @@ pub fn run(args: Args) -> Result<()> {
             "post-apply verification failed with {} mismatch(es)",
             summary.verify_report.mismatches.len()
         );
+    }
+
+    if args.trigger_import && !args.dry_run && policy.target.kind == TargetKind::GrapheneosAdb {
+        let active_serial = observations
+            .serial_or_host
+            .as_deref()
+            .or(policy.target.adb_serial.as_deref());
+        match crate::cmd::import_assist::trigger_import(
+            active_serial,
+            policy.target.android_user_id,
+            &policy.target.staging_subdir,
+            crate::cmd::import_assist::ImportKind::Contacts,
+            false,
+        ) {
+            Ok(rep) => {
+                if !args.json {
+                    println!("  Import assist: {}", rep.note);
+                }
+            }
+            Err(err) => {
+                if !args.json {
+                    eprintln!("  [WARN] import-assist skipped: {err}");
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -615,10 +615,12 @@ fn escape_vcard(s: &str) -> String {
 }
 
 fn render_vcards(contacts: &[CanonicalContact]) -> String {
+    // Use vCard 3.0 for universal compatibility with AOSP/GrapheneOS Contacts (`com.android.vcard`),
+    // DAVx5, and Linux vdir clients while preserving deterministic RFC UIDs.
     let mut out = String::new();
     for c in contacts {
         out.push_str("BEGIN:VCARD\r\n");
-        out.push_str("VERSION:4.0\r\n");
+        out.push_str("VERSION:3.0\r\n");
         out.push_str(&format!("UID:{}\r\n", c.uid));
         out.push_str(&format!("FN:{}\r\n", escape_vcard(&c.display_name)));
         out.push_str(&format!(
