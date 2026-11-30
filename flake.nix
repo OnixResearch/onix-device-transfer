@@ -39,6 +39,7 @@
         let
           runtimeDeps = [
             pkgs.android-tools
+            pkgs.gnutar
             pkgs.nickel
             pkgs.openssh
           ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [

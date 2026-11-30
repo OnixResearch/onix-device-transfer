@@ -193,8 +193,13 @@ fn run_remote_script(serial: Option<&str>, script_name: &str, script_body: &str)
 }
 
 fn sanitize_content_value(s: &str) -> String {
-    // Strip NULs and normalize CRLF; single-quoting protects all shell metacharacters.
-    s.replace('\0', "").replace("\r\n", "\n").replace('\r', "\n")
+    // Android `content` CLI splits `--bind col:type:val` on unescaped colons,
+    // so escape backslashes first, then literal colons as `\:`.
+    s.replace('\0', "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
 }
 
 fn bind_str(col: &str, val: &str) -> String {
