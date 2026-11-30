@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::bundle::load_and_verify_bundle;
+use crate::bundle::{FileCategory, load_and_verify_bundle, load_bundle_manifest_fast};
 use crate::ledger::{OperationLedgerWriter, TransferOperationResult, default_operation_root};
 use crate::policy::{TargetKind, load_policy};
 use crate::target::{
@@ -36,6 +36,14 @@ pub struct Args {
     #[arg(long)]
     pub operation_root: Option<PathBuf>,
 
+    /// Validate manifest digest and file sizes without re-hashing every bundle file before push
+    #[arg(long)]
+    pub skip_bundle_rehash: bool,
+
+    /// Exclude standalone `messages/attachments/*` sidecar files
+    #[arg(long)]
+    pub skip_message_attachments: bool,
+
     /// Compute plan and simulate apply without mutating the target or writing ledger records
     #[arg(long)]
     pub dry_run: bool,
@@ -54,7 +62,16 @@ pub fn run(args: Args) -> Result<()> {
         policy.target.ssh_host = Some(h);
     }
 
-    let manifest = load_and_verify_bundle(&args.bundle)?;
+    let mut manifest = if args.skip_bundle_rehash {
+        load_bundle_manifest_fast(&args.bundle)?
+    } else {
+        load_and_verify_bundle(&args.bundle)?
+    };
+    if args.skip_message_attachments {
+        manifest
+            .files
+            .retain(|f| f.category != FileCategory::MessageAttachments);
+    }
     let observations = if let Some(obs_path) = &args.observations {
         load_observations_fixture(obs_path)?
     } else {

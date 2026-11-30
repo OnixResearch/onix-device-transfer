@@ -328,6 +328,51 @@ impl BundleWriter {
     }
 }
 
+/// Load and validate `manifest.json` and file sizes/existence without re-hashing every byte.
+/// Useful for large (100+ GiB) bundles that were just extracted and will be SHA-256 verified on target.
+pub fn load_bundle_manifest_fast(bundle_dir: &Path) -> Result<BundleManifest> {
+    let cap_dir = Dir::open_ambient_dir(bundle_dir, ambient_authority())
+        .with_context(|| format!("failed to open bundle directory {}", bundle_dir.display()))?;
+    let raw = cap_dir
+        .read("manifest.json")
+        .with_context(|| format!("missing manifest.json in {}", bundle_dir.display()))?;
+    let manifest: BundleManifest =
+        serde_json::from_slice(&raw).context("failed to parse bundle manifest.json")?;
+    if manifest.schema != BUNDLE_SCHEMA_V1 {
+        bail!(
+            "unsupported bundle schema `{}` (expected `{BUNDLE_SCHEMA_V1}`)",
+            manifest.schema
+        );
+    }
+
+    for entry in &manifest.files {
+        let safe_path = sanitize_relative_path(&entry.bundle_path)?;
+        let meta = cap_dir
+            .symlink_metadata(&safe_path)
+            .with_context(|| format!("bundle file missing: {safe_path}"))?;
+        if meta.file_type().is_symlink() {
+            bail!("bundle contains forbidden symlink: {safe_path}");
+        }
+        if meta.len() != entry.size_bytes {
+            bail!(
+                "size mismatch for {safe_path}: manifest={} actual={}",
+                entry.size_bytes,
+                meta.len()
+            );
+        }
+    }
+
+    let expected_digest =
+        compute_bundle_digest(&manifest.source, &manifest.counts, &manifest.files);
+    if expected_digest != manifest.bundle_digest {
+        bail!(
+            "bundle_digest mismatch: manifest={} computed={expected_digest}",
+            manifest.bundle_digest
+        );
+    }
+    Ok(manifest)
+}
+
 /// Load and strictly validate an existing `onix-transfer-bundle-v1` manifest and its file hashes.
 pub fn load_and_verify_bundle(bundle_dir: &Path) -> Result<BundleManifest> {
     let cap_dir = Dir::open_ambient_dir(bundle_dir, ambient_authority())

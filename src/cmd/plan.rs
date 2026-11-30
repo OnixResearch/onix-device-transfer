@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::bundle::load_and_verify_bundle;
+use crate::bundle::{FileCategory, load_and_verify_bundle, load_bundle_manifest_fast};
 use crate::policy::{TargetKind, load_policy};
 use crate::target::{
     build_transfer_plan, grapheneos_adb, load_observations_fixture, mobile_nixos,
@@ -30,6 +30,14 @@ pub struct Args {
     #[arg(long)]
     pub observations: Option<PathBuf>,
 
+    /// Validate manifest digest and file sizes without re-hashing every bundle file
+    #[arg(long)]
+    pub skip_bundle_rehash: bool,
+
+    /// Exclude standalone `messages/attachments/*` sidecar files (messages.ndjson still embeds inline <=2MiB attachments)
+    #[arg(long)]
+    pub skip_message_attachments: bool,
+
     /// Emit machine-readable JSON plan
     #[arg(long)]
     pub json: bool,
@@ -44,7 +52,16 @@ pub fn run(args: Args) -> Result<()> {
         policy.target.ssh_host = Some(h);
     }
 
-    let manifest = load_and_verify_bundle(&args.bundle)?;
+    let mut manifest = if args.skip_bundle_rehash {
+        load_bundle_manifest_fast(&args.bundle)?
+    } else {
+        load_and_verify_bundle(&args.bundle)?
+    };
+    if args.skip_message_attachments {
+        manifest
+            .files
+            .retain(|f| f.category != FileCategory::MessageAttachments);
+    }
     let observations = if let Some(obs_path) = args.observations {
         load_observations_fixture(&obs_path)?
     } else {
