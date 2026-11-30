@@ -28,6 +28,8 @@ enum Commands {
     Verify(cmd::verify::Args),
     /// Launch native Android/GrapheneOS import prompts (Contacts .vcf, Calendars .ics, SMS-IE, Obtainium) via MediaStore URI
     ImportAssist(cmd::import_assist::Args),
+    /// Headless, zero-tap, idempotent import of Contacts, Calendars, and Call History via Android ContentProviders
+    ImportDevice(cmd::import_device::Args),
     /// Zero-write deterministic streaming archive upload (`tar --sort=name | rclone rcat`) with SHA256SUMS
     Archive(cmd::archive::Args),
 }
@@ -47,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Apply(args) => cmd::apply::run(args),
         Commands::Verify(args) => cmd::verify::run(args),
         Commands::ImportAssist(args) => cmd::import_assist::run(args),
+        Commands::ImportDevice(args) => cmd::import_device::run(args),
         Commands::Archive(args) => cmd::archive::run(args),
     }
 }

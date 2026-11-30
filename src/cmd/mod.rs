@@ -3,6 +3,7 @@ pub mod apply;
 pub mod archive;
 pub mod extract;
 pub mod import_assist;
+pub mod import_device;
 pub mod plan;
 pub mod preflight;
 pub mod verify;

@@ -759,13 +759,18 @@ esac
         String::from_utf8_lossy(&out_archive.stderr)
     );
 
-    // 4c. MediaStore ID parser unit check for import-assist.
+    // 4c. MediaStore ID parser & iCalendar parser unit checks.
     assert_eq!(
         onix_transfer::cmd::import_assist::parse_mediastore_id(
             "Row: 0 _id=1823, _data=/storage/emulated/0/Download/onix-transfer/contacts/contacts.vcf"
         ),
         Some(1823)
     );
+    let ics_raw = fs::read_to_string(bundle_dir.join("calendars/calendars.ics")).unwrap();
+    let parsed_events = onix_transfer::cmd::import_device::parse_icalendar_events(&ics_raw);
+    assert_eq!(parsed_events.len(), 1);
+    assert_eq!(parsed_events[0].uid, "EVT-UUID-001");
+    assert_eq!(parsed_events[0].summary, "Pixel Migration");
 
     // 5. Inspect ledger files: must exist, have terminal.json, and contain ZERO PII!
     let ledger_dir = PathBuf::from(apply1_json["ledger_dir"].as_str().unwrap());
