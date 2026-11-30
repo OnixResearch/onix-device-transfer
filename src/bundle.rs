@@ -200,6 +200,10 @@ impl BundleWriter {
         })
     }
 
+    pub fn root_path(&self) -> &Path {
+        &self.root_path
+    }
+
     pub fn write_file(
         &mut self,
         category: FileCategory,

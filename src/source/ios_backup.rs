@@ -1106,6 +1106,102 @@ fn extract_messages_to_sms_ie(
         None,
     )?;
 
+    // Also emit a deterministic, Zip64-capable `sms-ie` v2 ZIP (`messages/messages-sms-ie-v2.zip`)
+    // directly so `com.github.tmo1.sms_ie` v2.x can import all SMS + MMS + binary attachments
+    // without any external post-packer. Every binary MMS part receives a unique `data/pXXXXXX_...`
+    // entry because `sms-ie` maps `mmsPartMap[filename] -> insertPartUri` 1-to-1 per part.
+    let mut zip_ndjson_file =
+        NamedTempFile::new().context("failed to allocate temp sms-ie v2 ndjson")?;
+    let mut zip_part_entries: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut part_idx: usize = 0;
+
+    for row in &rows_out {
+        let mut obj = row.record.clone();
+        if let Some(map) = obj.as_object_mut() {
+            let is_mms = map.contains_key("m_type");
+            if is_mms {
+                if !map.contains_key("m_id") {
+                    if let Some(guid) = map.get("__onix_guid").cloned() {
+                        map.insert("m_id".to_string(), guid);
+                    }
+                }
+                if let Some(parts) = map.get_mut("__parts").and_then(|v| v.as_array_mut()) {
+                    for part in parts.iter_mut() {
+                        if let Some(pmap) = part.as_object_mut() {
+                            pmap.remove("binary_data");
+                            pmap.remove("__onix_blake3");
+                            let bundle_rel = pmap
+                                .remove("__onix_bundle_path")
+                                .and_then(|v| v.as_str().map(|s| s.to_string()));
+                            if let Some(rel) = bundle_rel {
+                                let disk_path = writer.root_path().join(&rel);
+                                if disk_path.is_file() {
+                                    part_idx += 1;
+                                    let cl = pmap
+                                        .get("cl")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("att.bin");
+                                    let mut safe: String = cl
+                                        .chars()
+                                        .map(|c| {
+                                            if c.is_ascii_alphanumeric()
+                                                || c == '.'
+                                                || c == '-'
+                                                || c == '_'
+                                            {
+                                                c
+                                            } else {
+                                                '_'
+                                            }
+                                        })
+                                        .collect();
+                                    if safe.is_empty() || safe.starts_with('.') {
+                                        safe = "att.bin".to_string();
+                                    }
+                                    if safe.len() > 80 {
+                                        safe.truncate(80);
+                                    }
+                                    let fname = format!("p{part_idx:06}_{safe}");
+                                    pmap.insert(
+                                        "_data".to_string(),
+                                        serde_json::Value::String(fname.clone()),
+                                    );
+                                    zip_part_entries.push((fname, disk_path));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            map.retain(|k, _| !k.starts_with("__onix_"));
+        }
+        serde_json::to_writer(&mut zip_ndjson_file, &obj)?;
+        zip_ndjson_file.write_all(b"\n")?;
+    }
+    zip_ndjson_file.flush()?;
+
+    let zip_tmp = NamedTempFile::new().context("failed to allocate temp sms-ie v2 zip")?;
+    {
+        let zip_file = zip_tmp.reopen()?;
+        let mut zw =
+            crate::zip64::DeterministicZipWriter::new(std::io::BufWriter::new(zip_file));
+        // Entry #1 MUST be `messages.ndjson` for `sms-ie` v2 `ZipInputStream`.
+        zw.add_file("messages.ndjson", zip_ndjson_file.path())?;
+        for (fname, disk_path) in &zip_part_entries {
+            zw.add_file(&format!("data/{fname}"), disk_path)?;
+        }
+        zw.finish()?;
+    }
+    let mut zip_reader = std::io::BufReader::new(zip_tmp.reopen()?);
+    writer.write_reader(
+        FileCategory::Messages,
+        "messages/messages-sms-ie-v2.zip",
+        "messages-sms-ie-v2.zip",
+        Some("HomeDomain".to_string()),
+        &mut zip_reader,
+        None,
+    )?;
+
     Ok(MessageExtractStats {
         message_count,
         attachment_count,
@@ -1238,14 +1334,26 @@ fn emit_app_inventory(
     let mappings: BTreeMap<String, AppMapping> = policy.effective_app_mappings();
 
     // Merge apps from backup Manifest.plist and live installation_proxy deterministically.
+    // Filter out PluginKit extensions (`Data/PluginKitPlugin`), AppGroups (`Shared/AppGroup`),
+    // and unmapped `com.apple.*` system containers so the inventory reflects real user apps.
     let mut ios_apps: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
     for app in backup.apps() {
+        let is_top_level =
+            app.container_class == "Data/Application" || app.container_class == "User";
+        let is_explicitly_mapped = mappings.contains_key(&app.bundle_id);
+        let is_apple_system = app.bundle_id.starts_with("com.apple.");
+        if (!is_top_level && !is_explicitly_mapped) || (is_apple_system && !is_explicitly_mapped) {
+            continue;
+        }
         ios_apps.insert(
             app.bundle_id.clone(),
             (app.bundle_version.clone(), app.container_class.clone()),
         );
     }
     for (bundle_id, version) in live_apps {
+        if bundle_id.starts_with("com.apple.") && !mappings.contains_key(bundle_id) {
+            continue;
+        }
         ios_apps
             .entry(bundle_id.clone())
             .or_insert_with(|| (non_empty(version), "User".to_string()));

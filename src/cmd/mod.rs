@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pub mod apply;
+pub mod apps;
 pub mod archive;
 pub mod extract;
 pub mod import_assist;

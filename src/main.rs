@@ -32,6 +32,8 @@ enum Commands {
     ImportDevice(cmd::import_device::Args),
     /// Zero-write deterministic streaming archive upload (`tar --sort=name | rclone rcat`) with SHA256SUMS
     Archive(cmd::archive::Args),
+    /// Declarative, lockfile-pinned, SHA-256-verified Android app snapshot, lock, and idempotent apply
+    Apps(cmd::apps::Args),
 }
 
 #[tokio::main]
@@ -51,5 +53,6 @@ async fn main() -> anyhow::Result<()> {
         Commands::ImportAssist(args) => cmd::import_assist::run(args),
         Commands::ImportDevice(args) => cmd::import_device::run(args),
         Commands::Archive(args) => cmd::archive::run(args),
+        Commands::Apps(args) => cmd::apps::run(args),
     }
 }

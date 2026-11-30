@@ -42,17 +42,20 @@ fn build_synthetic_ios_backup(root: &Path) -> PathBuf {
     lockdown.insert("UniqueDeviceID".into(), Value::String(udid.into()));
 
     let mut apps = Dictionary::new();
-    for (bid, ver) in [
-        ("org.whispersystems.signal", "7.30"),
-        ("com.bitwarden.mobile", "2025.1"),
-        ("com.vendor.unmappedapp", "1.0.0"),
-        ("com.apple.MobileSMS", "18.2"),
+    for (bid, ver, class) in [
+        ("org.whispersystems.signal", "7.30", "Data/Application"),
+        ("com.bitwarden.mobile", "2025.1", "Data/Application"),
+        ("com.vendor.unmappedapp", "1.0.0", "Data/Application"),
+        ("com.apple.MobileSMS", "18.2", "Data/Application"),
+        ("com.apple.SomeSystemDaemon", "18.2", "Data/Application"),
+        ("org.whispersystems.signal.ShareExtension", "7.30", "Data/PluginKitPlugin"),
+        ("group.org.whispersystems.signal", "7.30", "Shared/AppGroup"),
     ] {
         let mut ad = Dictionary::new();
         ad.insert("CFBundleVersion".into(), Value::String(ver.into()));
         ad.insert(
             "ContainerContentClass".into(),
-            Value::String("Data/Application".into()),
+            Value::String(class.into()),
         );
         ad.insert("Path".into(), Value::String(format!("/var/mobile/{bid}")));
         apps.insert(bid.into(), Value::Dictionary(ad));
@@ -398,6 +401,7 @@ fn deterministic_extract_and_bundle_verification() {
         "contacts/contacts.vcf",
         "calendars/calendars.ics",
         "messages/messages.ndjson",
+        "messages/messages-sms-ie-v2.zip",
         "calls/calls.json",
         "apps/obtainium.json",
         "apps/android-apps-snippet.ncl",
@@ -408,6 +412,18 @@ fn deterministic_extract_and_bundle_verification() {
             "mismatch in {rel}"
         );
     }
+
+    // Verify native sms-ie v2 ZIP structure: Entry #1 is messages.ndjson, followed by data/p000001_hello.jpg.
+    let zip_bytes = fs::read(out_a.join("messages/messages-sms-ie-v2.zip")).unwrap();
+    assert!(zip_bytes.starts_with(b"PK\x03\x04"));
+    let first_name_len = u16::from_le_bytes([zip_bytes[26], zip_bytes[27]]) as usize;
+    assert_eq!(&zip_bytes[30..30 + first_name_len], b"messages.ndjson");
+    assert!(
+        zip_bytes
+            .windows(b"data/p000001_hello.jpg".len())
+            .any(|w| w == b"data/p000001_hello.jpg"),
+        "expected unique MMS part entry in sms-ie v2 ZIP"
+    );
 
     // Check extracted counts and content.
     assert_eq!(manifest_a.counts.media_files, 1);
@@ -804,6 +820,232 @@ fn loads_example_nickel_policy_when_nickel_available() {
     assert_eq!(policy.target.kind, TargetKind::GrapheneosAdb);
     assert_eq!(policy.target.machine_name, "pixel-graphene");
     assert!(policy.effective_app_mappings().contains_key("org.whispersystems.signal"));
+
+    let apps_path = manifest_dir.join("examples/pixel-apps.ncl");
+    let apps_manifest = onix_transfer::cmd::apps::load_app_manifest(&apps_path).unwrap();
+    assert_eq!(apps_manifest.abi, "arm64-v8a");
+    assert!(apps_manifest.apps.contains_key("org.thoughtcrime.securesms"));
+    assert!(apps_manifest.apps.len() >= 25);
+}
+
+#[test]
+fn apps_snapshot_and_idempotent_offline_apply_with_sha256_verification() {
+    let tmp = TempDir::new().unwrap();
+    let mock_bin = tmp.path().join("mock-bin");
+    let cache_dir = tmp.path().join("apk-cache");
+    let installed_db = tmp.path().join("installed.txt");
+    fs::create_dir_all(&mock_bin).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(&installed_db, "com.already.present:100\n").unwrap();
+
+    // Build a valid minimal ZIP/APK payload in the content-addressed cache.
+    let mut apk_bytes = Vec::new();
+    {
+        let mut zw = onix_transfer::zip64::DeterministicZipWriter::new(&mut apk_bytes);
+        zw.add_bytes("AndroidManifest.xml", b"fake-android-manifest")
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let (_, apk_sha) = onix_transfer::bundle::hash_bytes(&apk_bytes);
+    let cache_rel = format!("{}/{apk_sha}.apk", &apk_sha[..2]);
+    let cache_file = cache_dir.join(&cache_rel);
+    fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+    fs::write(&cache_file, &apk_bytes).unwrap();
+
+    let lock = onix_transfer::cmd::apps::AppLockfile {
+        schema: onix_transfer::cmd::apps::APPS_LOCK_SCHEMA_V1.into(),
+        machine_name: "mock-pixel".into(),
+        target_user_id: 0,
+        abi: "arm64-v8a".into(),
+        apps: BTreeMap::from([
+            (
+                "com.already.present".into(),
+                onix_transfer::cmd::apps::LockedApp {
+                    package_id: "com.already.present".into(),
+                    name: "Already Present".into(),
+                    source_kind: onix_transfer::cmd::apps::AppSourceKind::Fdroid,
+                    version: Some("1.0".into()),
+                    version_code: Some(100),
+                    signer_sha256: None,
+                    obtainium_url: None,
+                    artifacts: vec![onix_transfer::cmd::apps::LockedApkArtifact {
+                        filename: "present.apk".into(),
+                        url: None,
+                        sha256: apk_sha.clone(),
+                        size_bytes: apk_bytes.len() as u64,
+                        cache_relpath: cache_rel.clone(),
+                    }],
+                    note: String::new(),
+                },
+            ),
+            (
+                "org.example.newapp".into(),
+                onix_transfer::cmd::apps::LockedApp {
+                    package_id: "org.example.newapp".into(),
+                    name: "New App".into(),
+                    source_kind: onix_transfer::cmd::apps::AppSourceKind::GithubRelease,
+                    version: Some("2.0".into()),
+                    version_code: Some(200),
+                    signer_sha256: None,
+                    obtainium_url: None,
+                    artifacts: vec![onix_transfer::cmd::apps::LockedApkArtifact {
+                        filename: "newapp.apk".into(),
+                        url: None,
+                        sha256: apk_sha.clone(),
+                        size_bytes: apk_bytes.len() as u64,
+                        cache_relpath: cache_rel.clone(),
+                    }],
+                    note: String::new(),
+                },
+            ),
+            (
+                "com.bank.playonly".into(),
+                onix_transfer::cmd::apps::LockedApp {
+                    package_id: "com.bank.playonly".into(),
+                    name: "Play Only Bank".into(),
+                    source_kind: onix_transfer::cmd::apps::AppSourceKind::PlayStore,
+                    version: None,
+                    version_code: None,
+                    signer_sha256: None,
+                    obtainium_url: None,
+                    artifacts: vec![],
+                    note: String::new(),
+                },
+            ),
+        ]),
+    };
+    let lock_path = tmp.path().join("apps.lock.json");
+    fs::write(&lock_path, serde_json::to_vec_pretty(&lock).unwrap()).unwrap();
+
+    let bash_path = which_bin("bash").unwrap_or_else(|| "/bin/sh".to_string());
+    let mock_adb = format!(
+        r#"#!{bash_path}
+set -euo pipefail
+DB="{db}"
+if [[ "${{1:-}}" == "-s" ]]; then shift 2; fi
+cmd="${{1:-}}"
+shift || true
+case "$cmd" in
+  install-multiple)
+    echo "org.example.newapp:200" >> "$DB"
+    echo "Success"
+    ;;
+  shell)
+    script="$*"
+    case "$script" in
+      "getprop ro.product.model") echo "Pixel 9 Pro Fold" ;;
+      "getprop ro.build.fingerprint") echo "google/comet/comet:16/grapheneos" ;;
+      pm\ list\ packages*)
+        awk -F: '{{print "package:" $1}}' "$DB" | sort -u
+        ;;
+      dumpsys\ package\ *)
+        pkg="${{script#dumpsys package }}"
+        vc=$(awk -F: -v p="$pkg" '$1==p {{print $2}}' "$DB" | tail -n1)
+        echo "    versionCode=${{vc:-0}} minSdk=30 targetSdk=35"
+        echo "    versionName=1.0"
+        echo "    installerPackageName=com.android.shell"
+        ;;
+      pm\ path\ *)
+        pkg="${{script#pm path }}"
+        echo "package:/data/app/$pkg/base.apk"
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+        db = installed_db.display()
+    );
+    let adb_path = mock_bin.join("adb");
+    fs::write(&adb_path, mock_adb).unwrap();
+    fs::set_permissions(&adb_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let test_path = format!("{}:{orig_path}", mock_bin.display());
+    let bin = env!("CARGO_BIN_EXE_onix-transfer");
+
+    // 1. Snapshot works cleanly.
+    let snap_out = Command::new(bin)
+        .env("PATH", &test_path)
+        .args(["apps", "snapshot", "--json"])
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success(), "{}", String::from_utf8_lossy(&snap_out.stderr));
+    let snap_json: serde_json::Value = serde_json::from_slice(&snap_out.stdout).unwrap();
+    assert_eq!(snap_json["package_count"], 1);
+    assert_eq!(snap_json["packages"][0]["version_code"], 100);
+
+    // 2. First offline apply installs `org.example.newapp`, skips `com.already.present`, flags `com.bank.playonly`.
+    let apply1 = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "apps",
+            "apply",
+            "--lock",
+            lock_path.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--offline",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(apply1.status.success(), "{}", String::from_utf8_lossy(&apply1.stderr));
+    let a1: serde_json::Value = serde_json::from_slice(&apply1.stdout).unwrap();
+    assert_eq!(a1["installed"], 1);
+    assert_eq!(a1["skipped_identical"], 1);
+    assert_eq!(a1["play_store_missing"], 1);
+
+    // 3. Second offline apply is 100% idempotent (0 installed, 2 skipped_identical).
+    let apply2 = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "apps",
+            "apply",
+            "--lock",
+            lock_path.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--offline",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(apply2.status.success(), "{}", String::from_utf8_lossy(&apply2.stderr));
+    let a2: serde_json::Value = serde_json::from_slice(&apply2.stdout).unwrap();
+    assert_eq!(a2["installed"], 0);
+    assert_eq!(a2["skipped_identical"], 2);
+
+    // 4. Tampered cached APK fails closed on `--force` due to SHA-256 mismatch!
+    let mut bad_zip = Vec::new();
+    {
+        let mut zw = onix_transfer::zip64::DeterministicZipWriter::new(&mut bad_zip);
+        zw.add_bytes("AndroidManifest.xml", b"TAMPERED-MANIFEST")
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    fs::write(&cache_file, &bad_zip).unwrap();
+    let tamper = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "apps",
+            "apply",
+            "--lock",
+            lock_path.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--offline",
+            "--force",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!tamper.status.success(), "tampered APK must fail closed");
 }
 
 #[test]

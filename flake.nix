@@ -39,6 +39,7 @@
         let
           runtimeDeps = [
             pkgs.android-tools
+            pkgs.curl
             pkgs.gnutar
             pkgs.nickel
             pkgs.openssh
@@ -130,6 +131,7 @@
             cd ${self}
             nickel eval tests/device-transfer.ncl >/dev/null
             nickel export examples/iphone-to-pixel-grapheneos.ncl --format json >/dev/null
+            nickel export examples/pixel-apps.ncl --format json >/dev/null
             touch $out
           '';
 

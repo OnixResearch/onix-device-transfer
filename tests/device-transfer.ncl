@@ -2,7 +2,9 @@
 # Pure Nickel contract tests for onix-device-transfer.
 # Run: nickel eval tests/device-transfer.ncl >/dev/null
 let dt = import "../lib/device-transfer.ncl" in
+let apps_lib = import "../lib/apps.ncl" in
 let example = import "../examples/iphone-to-pixel-grapheneos.ncl" in
+let pixel_apps = import "../examples/pixel-apps.ncl" in
 
 let _mobile_nixos_policy =
   ({
@@ -32,6 +34,7 @@ let _override_check =
 in
 
 let _projected_apps = dt.to_android_apps example in
+let _obtainium_export = apps_lib.to_obtainium_apps pixel_apps in
 
 {
   test_example_schema | std.test.Assert = example.schema == 'onix_device_transfer_policy_v1,
@@ -46,4 +49,6 @@ let _projected_apps = dt.to_android_apps example in
     && _projected_apps."com.x8bit.bitwarden".name == "Bitwarden",
   test_required_non_claims | std.test.Assert =
     std.array.length example.non_claims == std.array.length dt.RequiredNonClaims,
+  test_pixel_apps_schema | std.test.Assert = pixel_apps.schema == 'onix_android_apps_v1,
+  test_pixel_apps_obtainium_count | std.test.Assert = std.array.length _obtainium_export.apps >= 25,
 }

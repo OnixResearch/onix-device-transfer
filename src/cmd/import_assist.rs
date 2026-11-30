@@ -177,7 +177,7 @@ pub fn trigger_import(
             })
         }
         ImportKind::Messages => {
-            let target_path = format!("/sdcard/Download/{staging_subdir}/messages/messages.ndjson");
+            let target_path = format!("/sdcard/Download/{staging_subdir}/messages/messages-sms-ie-v2.zip");
             if dry_run {
                 return Ok(ImportAssistReport {
                     schema: "onix-transfer-import-assist-v1".to_string(),
