@@ -783,27 +783,23 @@ fn parse_ios_calendars(db_bytes: &[u8]) -> Result<Vec<CanonicalCalendarEvent>> {
 }
 
 fn escape_ical(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\n', "\\n")
-        .replace('\r', "")
-        .replace(',', "\\,")
-        .replace(';', "\\;")
+    self::escape_vcard(s)
+}
+
+fn format_ical_utc_shared(unix: i64, param_0: &'static str) -> String {
+    let dt = Utc
+        .timestamp_opt(unix, 0)
+        .single()
+        .unwrap_or_else(|| Utc.timestamp_opt(0, 0).unwrap());
+    dt.format(param_0).to_string()
 }
 
 fn format_ical_utc(unix: i64) -> String {
-    let dt = Utc
-        .timestamp_opt(unix, 0)
-        .single()
-        .unwrap_or_else(|| Utc.timestamp_opt(0, 0).unwrap());
-    dt.format("%Y%m%dT%H%M%SZ").to_string()
+    self::format_ical_utc_shared(unix, "%Y%m%dT%H%M%SZ")
 }
 
 fn format_ical_date(unix: i64) -> String {
-    let dt = Utc
-        .timestamp_opt(unix, 0)
-        .single()
-        .unwrap_or_else(|| Utc.timestamp_opt(0, 0).unwrap());
-    dt.format("%Y%m%d").to_string()
+    self::format_ical_utc_shared(unix, "%Y%m%d")
 }
 
 fn render_icalendar(events: &[CanonicalCalendarEvent]) -> String {
